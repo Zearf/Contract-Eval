@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="local-session" content="__LOCAL_SESSION__">
+  <title>Contract Quantities</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body data-app-mode="local">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>Contract Quantities</span></div>
+    <div class="account-area local-only">
+      <button class="button button-small" id="account-toggle" type="button" aria-expanded="false" aria-controls="accounts">
+        <span class="signal" aria-hidden="true"></span><span id="account-title">ChatGPT</span>
+      </button>
+      <section class="account-menu" id="accounts" aria-label="ChatGPT account" hidden>
+        <strong id="account-menu-title">ChatGPT account</strong>
+        <p id="account-description"></p>
+        <div id="saved-accounts"></div>
+        <button class="button button-primary" id="connect" type="button">Continue with ChatGPT</button>
+        <a href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noopener">Manage usage ↗</a>
+        <a href="https://chatgpt.com/#settings/Connectors" target="_blank" rel="noopener">Login connections ↗</a>
+        <button class="button" id="disconnect" type="button" hidden>Disconnect</button>
+        <button class="quiet" id="quit" type="button">Quit app</button>
+      </section>
+    </div>
+  </header>
+  <main>
+    <nav class="steps" aria-label="Workflow">
+      <ol>
+        <li data-step="upload" aria-current="step"><span aria-hidden="true">1</span> Open document</li>
+        <li data-step="pages"><span aria-hidden="true">2</span> <b class="local-only">Select pages</b><b class="hosted-only">Extract</b></li>
+        <li data-step="review"><span aria-hidden="true">3</span> Review &amp; export</li>
+      </ol>
+    </nav>
+
+    <div class="notice" role="status" aria-live="polite" id="notice" hidden>
+      <span id="notice-text"></span><button class="quiet" id="clear-notice" type="button" aria-label="Dismiss message">×</button>
+    </div>
+
+    <section class="welcome" id="welcome">
+      <div class="welcome-copy">
+        <h1>Turn handwritten quantities and notes into Excel</h1>
+        <p>Open a marked-up proposal and check the extracted rows against the source before exporting.</p>
+      </div>
+      <section class="start-card" aria-label="Open a marked-up proposal">
+        <div class="dropzone" id="dropzone">
+          <div class="upload-symbol" aria-hidden="true">↑</div>
+          <h2>Drop your proposal here</h2>
+          <p id="upload-formats">PDF, PNG or JPG</p>
+          <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg" hidden>
+          <button class="button button-primary" id="choose-file" type="button">Choose file</button>
+        </div>
+        <div class="connection-card local-only" id="connection-card">
+          <div><strong id="connection-title">Connect your ChatGPT account</strong>
+            <p id="connection-copy">Sign in once to use your ChatGPT plan for extraction.</p></div>
+          <button class="button" id="welcome-connect" type="button">Continue with ChatGPT</button>
+        </div>
+      </section>
+    </section>
+
+    <section class="document" id="document" hidden>
+      <div class="heading-line">
+        <div><h1 id="section-title">Select the proposal pages</h1><p id="file-detail"></p></div>
+        <button class="button" id="new-file" type="button">Start another file</button>
+      </div>
+      <div class="workspace">
+        <section class="panel source-panel" aria-label="Source document">
+          <header class="panel-header">
+            <div><h2>Source document</h2><p id="page-label"></p></div>
+            <div class="zoom" aria-label="Zoom controls">
+              <button class="square" type="button" id="zoom-out" aria-label="Zoom out">−</button>
+              <button class="square zoom-fit" type="button" id="zoom-reset" aria-label="Fit page to width">Fit</button>
+              <button class="square" type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            </div>
+          </header>
+          <div class="viewer" id="viewer" tabindex="0" aria-label="Scrollable page preview">
+            <img id="page-image" alt="">
+          </div>
+          <div class="page-nav">
+            <button class="button button-small" id="prev" type="button">← Previous</button>
+            <label>Page <input id="page-number" type="number" min="1" step="1"></label>
+            <button class="button button-small" id="next" type="button">Next →</button>
+          </div>
+        </section>
+
+        <section class="panel work-panel" id="selection" aria-labelledby="selection-heading">
+          <header class="panel-header"><div><h2 id="selection-heading">Pages to extract</h2>
+            <p id="selection-help">Choose the pages with item tables and handwritten notes.</p></div></header>
+          <div class="selection-tools local-only">
+            <div class="page-selection-actions" id="page-selection-actions">
+              <div class="range-bar">
+                <label for="range">Page range</label>
+                <div class="range-controls"><input id="range" type="text" placeholder="3–4, 8" autocomplete="off">
+                  <button class="button button-small" id="apply-range" type="button">Select</button></div>
+              </div>
+              <button class="button button-small" id="select-all-pages" type="button">Select all pages</button>
+            </div>
+            <span id="selection-count" class="selection-count" aria-live="polite"></span>
+          </div>
+          <div class="thumb-grid local-only" id="thumb-grid"></div>
+          <div class="panel-footer">
+            <div class="status-detail" id="send-info">Only the selected pages are sent to OpenAI.</div>
+            <button class="button button-primary" id="extract" type="button" disabled>Extract quantities</button>
+          </div>
+          <div class="processing" id="processing" hidden>
+            <strong id="progress-copy" role="status" aria-live="polite"></strong>
+            <progress id="progress" value="0" max="1" aria-label="Extraction progress"></progress>
+          </div>
+        </section>
+
+        <section class="panel work-panel" id="review" aria-labelledby="review-heading" hidden>
+          <header class="panel-header review-header">
+            <div><h2 id="review-heading">Extracted rows</h2><p id="row-summary" aria-live="polite"></p></div>
+            <button class="button button-small" id="add-row" type="button">+ Add row</button>
+          </header>
+          <div id="review-empty" class="empty-review" hidden>
+            <h3 id="empty-title">No handwritten quantities or notes found</h3>
+            <p>If you see a missed note on the source page, use <strong>Add row</strong> to enter it.</p>
+          </div>
+          <div class="table-wrap" id="table-wrap">
+            <table>
+              <thead><tr><th scope="col">Item name</th><th scope="col">Contract qty</th>
+                <th scope="col">Actual qty</th><th scope="col">Note</th>
+                <th scope="col"><span class="sr-only">Row actions</span></th></tr></thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <div class="panel-footer review-footer">
+            <div><p id="export-hint" class="status-detail"></p>
+              <button class="quiet local-only" id="back" type="button">← Change selected pages</button></div>
+            <button class="button button-primary" id="export" type="button" disabled>Download Excel</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
