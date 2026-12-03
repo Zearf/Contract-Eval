@@ -43,16 +43,35 @@
 
     <section class="welcome" id="welcome">
       <div class="welcome-copy">
-        <h1>Turn handwritten quantities and notes into Excel</h1>
-        <p>Open a marked-up proposal and check the extracted rows against the source before exporting.</p>
+        <h1 class="local-only">Turn handwritten quantities and notes into Excel</h1>
+        <h1 class="hosted-only">Compare proposals with an estimate</h1>
+        <p class="local-only">Open a marked-up proposal and check the extracted rows against the source before exporting.</p>
+        <p class="hosted-only">Extract handwritten quantities and notes, then review where they belong in the estimate.</p>
       </div>
       <section class="start-card" aria-label="Open a marked-up proposal">
+        <fieldset class="measure-toggle hosted-only">
+          <legend>Measurement round</legend>
+          <label><input type="radio" name="measure" value="1" checked> Measure 1</label>
+          <label><input type="radio" name="measure" value="2"> Measure 2</label>
+        </fieldset>
         <div class="dropzone" id="dropzone">
           <div class="upload-symbol" aria-hidden="true">↑</div>
-          <h2>Drop your proposal here</h2>
+          <h2 id="proposal-heading">Drop your proposal here</h2>
           <p id="upload-formats">PDF, PNG or JPG</p>
           <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg" hidden>
           <button class="button button-primary" id="choose-file" type="button">Choose file</button>
+        </div>
+        <ul class="proposal-list hosted-only" id="proposal-list" aria-label="Selected proposal files" hidden></ul>
+        <div class="estimate-upload hosted-only">
+          <div>
+            <h2>Estimate</h2>
+            <p id="estimate-status" aria-live="polite">Select the Excel estimate (.xls or .xlsx).</p>
+          </div>
+          <input type="file" id="estimate-file" accept=".xls,.xlsx" hidden>
+          <button class="button" id="choose-estimate" type="button">Choose estimate</button>
+        </div>
+        <div class="continue-row hosted-only">
+          <button class="button button-primary" id="continue-upload" type="button" disabled>Continue to extraction</button>
         </div>
         <div class="connection-card local-only" id="connection-card">
           <div><strong id="connection-title">Connect your ChatGPT account</strong>
@@ -124,7 +143,7 @@
           <div class="table-wrap" id="table-wrap">
             <table>
               <thead><tr><th scope="col">Item name</th><th scope="col">Contract qty</th>
-                <th scope="col">Actual qty</th><th scope="col">Note</th>
+                <th scope="col" id="actual-heading">Actual qty</th><th scope="col" id="note-heading">Note</th>
                 <th scope="col"><span class="sr-only">Row actions</span></th></tr></thead>
               <tbody id="rows"></tbody>
             </table>

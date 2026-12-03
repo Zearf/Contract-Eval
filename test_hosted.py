@@ -8,11 +8,12 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from wsgiref.util import setup_testing_defaults
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from PIL import Image
 
 from gemini import DEFAULT_MODEL, ENDPOINT, read_page
 from hosted import HostedSite
+from estimates import HEADERS
 from net import AppError
 
 
@@ -65,6 +66,88 @@ class Browser:
 
 
 class HostingTests(unittest.TestCase):
+    def test_proposal_batch_exports_both_estimate_measures(self):
+        browser = Browser(HostedSite("https://contracts.example", "test-key", max_pages=3))
+        workbook = Workbook()
+        workbook.active.append(("Title", "Quantity", "Category", "Internal Notes", "Measure 1 Quantity",
+                                "Note 1", "Final Quantity"))
+        workbook.active.append(("Wall Painting", 9, "Labor", "Omit me", 4, "First visit", 8))
+        workbook.active.append(("Under-Cabinet Lighting", 59, "Electrical", None, None, None, None))
+        workbook.active.append(("Untouched item", 5, "Labor", None, None, None, None))
+        estimate_bytes = io.BytesIO()
+        workbook.save(estimate_bytes)
+        status, _, raw = browser.request("POST", "/api/estimate", estimate_bytes.getvalue(),
+                                         HTTP_X_FILENAME="Estimate%20Test.xlsx")
+        self.assertEqual(status, 200, raw)
+        estimate = json.loads(raw)
+        self.assertEqual(estimate["items"][0]["contract_qty"], 9)
+        photo = io.BytesIO()
+        Image.new("RGB", (80, 80), "white").save(photo, "PNG")
+        body = b"".join(b'--test\r\nContent-Disposition: form-data; name="file"; filename="' + name +
+                        b'"\r\n\r\n' + content + b"\r\n" for name, content in
+                        ((b"First.pdf", test_pdf(2)), (b"Second.png", photo.getvalue()))) + b"--test--\r\n"
+        status, _, raw = browser.request("POST", "/api/proposals", body, CONTENT_TYPE="multipart/form-data; boundary=test")
+        self.assertEqual(status, 200, raw)
+        document = json.loads(raw)
+        self.assertEqual(document["files"], [
+            {"name": "First.pdf", "start": 1, "pages": 2, "pdf": True},
+            {"name": "Second.png", "start": 3, "pages": 1, "pdf": False},
+        ])
+        self.assertEqual(browser.request("GET", f"/page/{document['id']}/3/preview")[0], 200)
+        annotations = [dict(item_name="wall painting", contract_qty=1, actual_qty=0, note="", review_issue=""),
+                       dict(item_name="Under Cabinet Lighting and toe kick", contract_qty=59, actual_qty=80,
+                            note="Verify", review_issue=""),
+                       dict(item_name="Custom splashback", contract_qty=None, actual_qty=None,
+                            note="Check color", review_issue="")]
+        opener = Mock()
+        opener.open.side_effect = [gemini_response([annotation]) for annotation in annotations]
+        request = {"id": document["id"], "estimate_id": estimate["id"]}
+        with patch("gemini.build_opener", return_value=opener):
+            status, job = browser.post("extract", request)
+            self.assertEqual(status, 200)
+            deadline = time.monotonic() + 5
+            while job["status"] == "running" and time.monotonic() < deadline:
+                time.sleep(.02)
+                status, job = browser.post("progress", request)
+            self.assertEqual(job["status"], "done", job)
+        rows = job["rows"]
+        self.assertEqual([row["page"] for row in rows], [1, 2, 3])
+        self.assertEqual([row["match_kind"] for row in rows], ["exact", "possible", "missing"])
+        self.assertEqual(rows[0]["estimate_item"], 0)
+        self.assertEqual(rows[1]["suggestions"], [1])
+        self.assertEqual(browser.post("export", dict(request, rows=rows, measure=2))[0], 400)
+        rows[1]["estimate_item"] = 0
+        self.assertIn("same estimate row", browser.post("export", dict(request, rows=rows, measure=2))[1]["error"])
+        rows[1].update(estimate_item=1, estimate_title="Under-Cabinet and Toe Kick Lighting")
+        rows[2]["estimate_item"] = "new"
+        self.assertTrue(rows[2]["review_issue"])
+        rows[2]["review_issue"] = ""
+        for measure in (1, 2):
+            with self.subTest(measure=measure):
+                status, excel = browser.post("export", dict(request, rows=rows, measure=measure))
+                self.assertEqual(status, 200, excel if status != 200 else "")
+                sheet = load_workbook(io.BytesIO(excel)).active
+                data = list(sheet.values)
+                self.assertEqual(data[0], HEADERS)
+                self.assertEqual([row[2] for row in data[1:]], [
+                    "Wall Painting", "Under-Cabinet and Toe Kick Lighting", "Untouched item", "Custom splashback",
+                ])
+                self.assertEqual(data[1][11], 9)
+                self.assertEqual(data[1][11 + measure], 0)
+                self.assertEqual(data[1][14:16], (8, "First visit"))
+                self.assertEqual(data[2][11 + measure], 80)
+                self.assertEqual(data[2][14 + measure], "Verify")
+                self.assertIsNone(data[4][11 + measure])
+                self.assertEqual(data[4][14 + measure], "Check color")
+                self.assertEqual(sheet.cell(2, 12 + measure).data_type, "n")
+                if measure == 2:
+                    self.assertEqual(data[1][12], 4)
+                else:
+                    self.assertIsNone(data[1][13])
+        status, excel = browser.post("export", dict(request, rows=[], measure=2))
+        self.assertEqual(status, 200)
+        self.assertEqual(load_workbook(io.BytesIO(excel)).active.max_row, 4)
+
     def test_entire_document_export_and_session_isolation(self):
         site = HostedSite("https://contracts.example", "test-key", max_pages=3, pages_per_hour=3)
         first, second = Browser(site), Browser(site)

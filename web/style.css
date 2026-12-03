@@ -95,6 +95,18 @@ main { max-width: 1528px; margin: 0 auto; padding: 0 24px 28px; }
   margin-top: 15px; gap: 10px; padding: 8px 2px 2px;
 }
 .connection-card p, .panel-header p, .status-detail { font-size: .87rem; }
+.measure-toggle { border: 0; padding: 0; margin: 0 0 16px; }
+.measure-toggle legend { font-weight: 650; margin-bottom: 6px; }
+.measure-toggle label { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px;
+  border: 1px solid var(--border); border-radius: 7px; margin-right: 6px; cursor: pointer; }
+.measure-toggle label:has(input:checked) { background: var(--pale); border-color: #438b6b; }
+.measure-toggle input { accent-color: var(--green); margin: 0; }
+.proposal-list { padding: 8px 0 0; margin: 0; list-style: none; }
+.proposal-list li, .estimate-upload { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.proposal-list li { padding: 4px 0; overflow-wrap: anywhere; }
+.estimate-upload { border-top: 1px solid var(--border); margin-top: 14px; padding: 14px 0 0; flex-wrap: wrap; }
+.estimate-upload p { overflow-wrap: anywhere; }
+.continue-row { display: flex; justify-content: flex-end; margin-top: 14px; }
 .document { margin-top: 23px; }
 .heading-line {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
@@ -159,6 +171,7 @@ input, textarea { border-radius: 6px; border: 1px solid #bfcdc4; padding: 6px 8p
 progress { width: 100%; accent-color: var(--green); }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; min-width: 440px; border-collapse: collapse; table-layout: fixed; }
+[data-app-mode="hosted"] table { min-width: 540px; }
 th { font-size: .8rem; text-align: left; background: #f1f6f2; padding: 9px 7px; color: var(--minor); }
 th:first-child { padding-left: 13px; width: auto; }
 th:nth-child(2), th:nth-child(3) { width: 89px; }
@@ -172,6 +185,13 @@ td textarea { min-height: 55px; resize: vertical; }
 td.row-actions { padding-left: 2px; }
 .remove { color: #7f3b34; font-size: 1.1rem; padding: 3px 5px; }
 .source-link { font-size: .79rem; font-weight: 600; }
+.page-label { overflow-wrap: anywhere; }
+.estimate-match { display: grid; gap: 4px; margin-top: 7px; font-size: .83rem; }
+.estimate-match label, .estimate-match summary { font-weight: 600; }
+.estimate-match select { width: 100%; border-radius: 6px; border: 1px solid #bfcdc4;
+  padding: 5px; background: white; color: var(--dark); font: inherit; }
+.estimate-match details input { margin-top: 4px; }
+.estimate-match summary { cursor: pointer; }
 .review-issue { display: block; margin-top: 6px; font-size: .82rem; color: #744419; }
 .review-issue strong { display: block; }
 .resolve { margin-top: 5px; font-size: .81rem; }

@@ -13,6 +13,10 @@ let busy = false;
 let watchingLogin = false;
 let manual = false;
 let exported = false;
+let proposalFiles = [];
+let estimate = null;
+let measure = 1;
+let rowViews = [];
 
 async function api(path, data = {}, options = {}) {
   const response = await fetch("/api/" + path, {
@@ -53,7 +57,7 @@ function stage(name) {
 function displayAccount() {
   if (hosted) {
     if (account.max_upload_mb && account.max_pages) {
-      $("upload-formats").textContent = `PDF, PNG or JPG · Up to ${account.max_upload_mb} MB and ${account.max_pages} pages`;
+      $("upload-formats").textContent = `PDF, PNG or JPG · Up to ${account.max_proposals} files, ${account.max_upload_mb} MB and ${account.max_pages} pages total`;
     }
     updateSelection();
     return;
@@ -129,12 +133,18 @@ async function signIn(identifier) {
   }
 }
 
+function pageLabel(number) {
+  const file = source.files?.find((entry) => number >= entry.start && number < entry.start + entry.pages);
+  if (file) return file.pdf ? `${file.name} · Page ${number - file.start + 1} of ${file.pages}` : file.name;
+  return source.pdf ? `Page ${number} of ${source.pages}` : "Original image";
+}
+
 function setPage(number) {
   if (!source || !Number.isInteger(number) || number < 1 || number > source.pages) return;
   page = number;
-  $("page-label").textContent = source.pdf ? `Page ${page} of ${source.pages}` : "Original image";
+  $("page-label").textContent = pageLabel(page);
   $("page-image").src = `/page/${source.id}/${page}/preview`;
-  $("page-image").alt = source.pdf ? `Source proposal, page ${page}` : "Source proposal image";
+  $("page-image").alt = pageLabel(page);
   $("page-number").value = page;
   $("page-number").max = source.pages;
   $("prev").disabled = page === 1;
@@ -152,15 +162,16 @@ function setZoom(value) {
 function updateSelection() {
   const count = hosted ? (source?.pages || 0) : selectedPages.size;
   $("selection-count").textContent = `${count} ${count === 1 ? "page" : "pages"} selected`;
-  $("extract").disabled = !source || !count || busy || (hosted && !account.enabled);
-  $("extract").textContent = hosted || account.enabled ? "Extract quantities" : "Connect ChatGPT to extract";
+  $("extract").disabled = !source || !count || busy || (hosted && (!account.enabled || !estimate));
+  $("extract").textContent = hosted ? "Extract quantities and notes"
+    : account.enabled ? "Extract quantities" : "Connect ChatGPT to extract";
   if (hosted) {
     $("selection-heading").textContent = "Extract quantities and notes";
     $("selection-help").textContent = count > 1
-      ? `We'll scan all ${count} pages for handwritten quantities and notes.`
-      : "We'll scan the uploaded document for handwritten quantities and notes.";
+      ? `We'll scan all ${count} proposal pages for handwritten quantities and notes.`
+      : "We'll scan the uploaded proposal for handwritten quantities and notes.";
     $("send-info").textContent = account.enabled
-      ? "Extraction sends the document pages to Google Gemini."
+      ? "Extraction sends proposal pages to Google Gemini. Estimate matching happens in the app."
       : "Extraction is unavailable until the site owner configures it.";
   }
   $("choose-file").disabled = busy;
@@ -175,6 +186,7 @@ function updateSelection() {
     button.querySelector("span").textContent = (checked ? "✓ " : "") + (source.pdf ? `Page ${number}` : "Image");
     button.disabled = busy;
   }
+  if (hosted) renderUploads();
 }
 
 function makeThumbnails() {
@@ -202,20 +214,98 @@ function makeThumbnails() {
   updateSelection();
 }
 
+function renderUploads() {
+  const list = $("proposal-list");
+  list.replaceChildren(...proposalFiles.map((file, index) => {
+    const entry = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", "Remove " + file.name);
+    remove.disabled = busy;
+    remove.addEventListener("click", () => {
+      proposalFiles.splice(index, 1);
+      renderUploads();
+    });
+    entry.append(name, remove);
+    return entry;
+  }));
+  list.hidden = !proposalFiles.length;
+  $("choose-file").textContent = proposalFiles.length ? "Add proposals" : "Choose proposals";
+  $("choose-estimate").disabled = busy;
+  $("choose-estimate").textContent = estimate ? "Replace estimate" : "Choose estimate";
+  $("estimate-status").textContent = estimate
+    ? estimate.name + " · " + estimate.items.length + " estimate items"
+    : "Select the Excel estimate (.xls or .xlsx).";
+  $("continue-upload").disabled = busy || !proposalFiles.length || !estimate;
+  for (const input of document.querySelectorAll('input[name="measure"]')) input.disabled = busy;
+}
+
+function addProposals(files) {
+  if (busy || !files.length) return;
+  const next = [...proposalFiles, ...files];
+  if (next.some((file) => !/\.(pdf|png|jpe?g)$/i.test(file.name))) {
+    notice("Choose PDF, PNG, or JPG files for proposals. Use Choose estimate for Excel files.", true);
+    return;
+  }
+  const maxFiles = account.max_proposals || 12;
+  const maxMB = account.max_upload_mb || 15;
+  if (next.length > maxFiles || next.reduce((total, file) => total + file.size, 0) > maxMB * 1024 ** 2) {
+    notice("Choose up to " + maxFiles + " proposal files totaling " + maxMB + " MB or less.", true);
+    return;
+  }
+  proposalFiles = next;
+  renderUploads();
+  notice("");
+}
+
+async function openEstimate(file) {
+  if (!file || busy) return;
+  busy = true;
+  renderUploads();
+  $("choose-file").disabled = true;
+  notice("Reading the estimate.");
+  try {
+    estimate = await api("estimate", file, {raw: true, headers: {
+      "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream",
+    }});
+    notice("");
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    busy = false;
+    updateSelection();
+  }
+}
+
+function continueUpload() {
+  if (!estimate || !proposalFiles.length || busy) return;
+  measure = Number(document.querySelector('input[name="measure"]:checked').value);
+  const form = new FormData();
+  for (const file of proposalFiles) form.append("file", file);
+  openDocument(form);
+}
+
 async function openDocument(file) {
   if (!file || busy) return;
   busy = true;
   updateSelection();
-  notice("Opening your document…");
+  notice(hosted ? "Opening your proposals…" : "Opening your document…");
   try {
-    source = await api("document", file, {raw: true, headers: {
+    source = hosted ? await api("proposals", file, {raw: true, headers: {}})
+      : await api("document", file, {raw: true, headers: {
       "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream",
     }});
     rows = [];
     exported = false;
     manual = false;
     selectedPages = source.pages === 1 ? new Set([1]) : new Set();
-    $("file-detail").textContent = source.name;
+    $("file-detail").textContent = hosted
+      ? `Measure ${measure} · ${source.files.length} ${source.files.length === 1 ? "proposal" : "proposals"} · ${estimate.name}`
+      : source.name;
     $("range").value = "";
     $("page-selection-actions").hidden = source.pages === 1;
     $("processing").hidden = true;
@@ -271,11 +361,11 @@ async function extract() {
   updateSelection();
   notice("");
   $("processing").hidden = false;
-  $("progress-copy").textContent = hosted ? "Preparing your document…" : "Preparing selected pages…";
+  $("progress-copy").textContent = hosted ? "Preparing your proposals…" : "Preparing selected pages…";
   $("progress").value = 0;
   $("progress").max = hosted ? source.pages : selectedPages.size;
   try {
-    const request = hosted ? {id: source.id} : {id: source.id, pages: [...selectedPages]};
+    const request = hosted ? {id: source.id, estimate_id: estimate.id} : {id: source.id, pages: [...selectedPages]};
     let job = await api("extract", request);
     while (job.status === "running") {
       $("progress-copy").textContent = job.message;
@@ -306,6 +396,10 @@ function reviewRows(results, manualReview = false) {
   manual = manualReview;
   exported = false;
   stage("review");
+  if (hosted) {
+    $("actual-heading").textContent = `Measure ${measure} quantity`;
+    $("note-heading").textContent = `Note ${measure}`;
+  }
   renderRows();
   setPage(rows[0]?.page || (hosted ? 1 : Math.min(...selectedPages)));
   $("add-row").focus({preventScroll: true});
@@ -320,25 +414,129 @@ function validQuantity(value) {
 function validFields(row) {
   const note = row.note || "";
   const blankActual = row.actual_qty == null || row.actual_qty === "";
+  const blankContract = row.contract_qty == null || row.contract_qty === "";
+  const validContract = validQuantity(row.contract_qty)
+    || (hosted && (row.estimate_item !== "new" || blankContract));
   return row.item_name.trim() && row.item_name.length <= 32767
-    && validQuantity(row.contract_qty) && note.length <= 32767
+    && validContract && note.length <= 32767
     && (blankActual ? Boolean(note.trim()) : validQuantity(row.actual_qty));
 }
 
+
+function createEstimateMatch(row, index, updateRow) {
+  const match = document.createElement("div");
+  match.className = "estimate-match";
+  const status = document.createElement("div");
+  status.className = "review-issue";
+  status.hidden = false;
+  const label = document.createElement("label");
+  const select = document.createElement("select");
+  select.id = "estimate-match-" + index;
+  label.htmlFor = select.id;
+  label.textContent = "Estimate item";
+  function addOption(parent, value, title) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = title;
+    parent.append(option);
+  }
+  addOption(select, "", "Choose an estimate item");
+  addOption(select, "new", "Add as new estimate item");
+  const suggestions = new Set(row.suggestions || []);
+  const suggested = document.createElement("optgroup");
+  suggested.label = "Suggested matches";
+  const remaining = document.createElement("optgroup");
+  remaining.label = "Estimate items";
+  for (const item of estimate.items) {
+    const title = [item.title, item.group, item.cost_code].filter(Boolean).join(" · ");
+    addOption(suggestions.has(item.id) ? suggested : remaining, item.id, title);
+  }
+  if (suggested.children.length) select.append(suggested);
+  if (remaining.children.length) select.append(remaining);
+  select.value = row.estimate_item ?? "";
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Edit estimate title";
+  const title = document.createElement("input");
+  title.type = "text";
+  title.maxLength = 32767;
+  title.setAttribute("aria-label", "Estimate title, row " + (index + 1));
+  details.append(summary, title);
+  function fillTitle() {
+    const item = estimate.items[row.estimate_item];
+    details.hidden = !item;
+    title.value = row.estimate_title ?? item?.title ?? "";
+  }
+  fillTitle();
+  title.addEventListener("input", () => {
+    row.estimate_title = title.value;
+    exported = false;
+    updateRow();
+  });
+  select.addEventListener("change", () => {
+    row.estimate_item = select.value === "new" ? "new" : select.value ? Number(select.value) : null;
+    delete row.estimate_title;
+    fillTitle();
+    exported = false;
+    updateRow();
+  });
+  match.append(status, label, select, details);
+  return {match, status};
+}
+
+function repeatedTargets() {
+  const targets = new Set();
+  const repeated = new Set();
+  for (const row of rows) {
+    if (!Number.isInteger(row.estimate_item)) continue;
+    if (targets.has(row.estimate_item)) repeated.add(row.estimate_item);
+    targets.add(row.estimate_item);
+  }
+  return repeated;
+}
+
+function needsMatch(row, duplicates) {
+  return hosted && (duplicates.has(row.estimate_item) ||
+    (row.estimate_item !== "new" && !estimate.items[row.estimate_item]) ||
+    (row.estimate_title !== undefined && !row.estimate_title.trim()));
+}
+
 function updateReview() {
+  const duplicates = repeatedTargets();
   let pending = 0;
-  for (const row of rows) if (row.review_issue || !validFields(row)) pending++;
-  $("row-summary").textContent = `${rows.length} ${rows.length === 1 ? "row" : "rows"}`
-    + (pending ? ` · ${pending} to review` : "");
-  $("export").disabled = !rows.length || Boolean(pending);
-  $("export-hint").textContent = !rows.length ? "Add a marked item to export."
-    : pending ? "Resolve the highlighted rows to download Excel." : "Export the reviewed rows to an Excel file.";
+  for (const [index, row] of rows.entries()) {
+    const unresolved = needsMatch(row, duplicates);
+    const flagged = Boolean(row.review_issue) || !validFields(row) || unresolved;
+    if (flagged) pending++;
+    const view = rowViews[index];
+    if (!view) continue;
+    view.tr.classList.toggle("flagged", flagged);
+    if (!hosted) continue;
+    const item = estimate.items[row.estimate_item];
+    view.status.hidden = !unresolved;
+    view.status.textContent = duplicates.has(row.estimate_item) ? "Another proposal row uses this estimate item."
+      : item && row.estimate_title !== undefined && !row.estimate_title.trim() ? "Enter an estimate title."
+      : row.match_kind === "possible" ? "Possible match. Choose the correct estimate item."
+      : "Item not found in the estimate. Choose a match or add it as new.";
+    if (view.target !== row.estimate_item) {
+      view.target = row.estimate_item;
+      view.contract.disabled = Boolean(item);
+      view.contract.value = item ? (item.contract_qty ?? "") : (row.contract_qty ?? "");
+    }
+  }
+  $("row-summary").textContent = rows.length + (rows.length === 1 ? " row" : " rows")
+    + (pending ? " · " + pending + " to review" : "");
+  $("export").disabled = Boolean(pending) || (!hosted && !rows.length);
+  $("export-hint").textContent = pending ? "Resolve the highlighted rows to download Excel."
+    : hosted ? (rows.length ? "Download the estimate with the reviewed measurement." : "Download the estimate with no new measurement.")
+    : rows.length ? "Export the reviewed rows to an Excel file." : "Add a marked item to export.";
   $("review-empty").hidden = Boolean(rows.length);
   $("empty-title").textContent = manual ? "Enter quantities or notes manually" : "No handwritten quantities or notes found";
   $("table-wrap").hidden = !rows.length;
 }
 
 function renderRows() {
+  rowViews = [];
   const list = document.createDocumentFragment();
   rows.forEach((row, index) => {
     const tr = document.createElement("tr");
@@ -354,14 +552,15 @@ function renderRows() {
     resolve.textContent = "Confirm row";
     function updateRow() {
       resolve.disabled = !validFields(row);
-      tr.classList.toggle("flagged", Boolean(row.review_issue) || !validFields(row));
       issue.hidden = !row.review_issue;
       resolve.hidden = !row.review_issue;
       updateReview();
     }
+    let contract;
     fields.forEach((field, column) => {
       const numeric = column === 1 || column === 2;
       const input = document.createElement(numeric ? "input" : "textarea");
+      if (field === "contract_qty") contract = input;
       input.setAttribute("aria-label", `${["Item name", "Contract quantity", "Actual quantity", "Note"][column]}, row ${index + 1}`);
       input.value = row[field] ?? "";
       if (numeric) {
@@ -380,7 +579,7 @@ function renderRows() {
     const jump = document.createElement("button");
     jump.type = "button";
     jump.className = "quiet source-link";
-    jump.textContent = source.pdf ? `View page ${row.page}` : "View source image";
+    jump.textContent = hosted ? pageLabel(row.page) : source.pdf ? `View page ${row.page}` : "View source image";
     jump.addEventListener("click", () => {
       setPage(row.page);
       $("viewer").focus({preventScroll: true});
@@ -395,6 +594,9 @@ function renderRows() {
       jump.focus({preventScroll: true});
     });
     cells[0].append(jump, issue, resolve);
+    const view = hosted ? createEstimateMatch(row, index, updateRow) : {};
+    if (view.match) cells[0].append(view.match);
+    rowViews.push({...view, tr, contract});
     const remove = document.createElement("button");
     remove.className = "quiet remove";
     remove.type = "button";
@@ -409,7 +611,9 @@ function renderRows() {
     actions.append(remove);
     tr.append(...cells, actions);
     list.append(tr);
-    updateRow();
+    issue.hidden = !row.review_issue;
+    resolve.hidden = !row.review_issue;
+    resolve.disabled = !validFields(row);
   });
   $("rows").replaceChildren(list);
   updateReview();
@@ -418,13 +622,16 @@ function renderRows() {
 async function download() {
   $("export").disabled = true;
   try {
-    const reviewed = rows.map((row) => ({...row, contract_qty: Number(row.contract_qty),
+    const reviewed = rows.map((row) => ({...row, contract_qty: validQuantity(row.contract_qty) ? Number(row.contract_qty) : null,
       actual_qty: validQuantity(row.actual_qty) ? Number(row.actual_qty) : null}));
-    const blob = await api("export", {id: source.id, rows: reviewed}, {blob: true});
+    const request = {id: source.id, rows: reviewed};
+    if (hosted) Object.assign(request, {estimate_id: estimate.id, measure});
+    const blob = await api("export", request, {blob: true});
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = source.name.replace(/\.[^.]+$/, "") + " - Actual Quantities.xlsx";
+    link.download = hosted ? estimate.name.replace(/\.[^.]+$/, "") + ` - Measure ${measure}.xlsx`
+      : source.name.replace(/\.[^.]+$/, "") + " - Actual Quantities.xlsx";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 3000);
     exported = true;
@@ -437,7 +644,24 @@ async function download() {
 }
 
 $("choose-file").addEventListener("click", () => $("file").click());
-$("file").addEventListener("change", (event) => openDocument(event.target.files[0]));
+$("file").addEventListener("change", (event) => {
+  if (hosted) {
+    addProposals(event.target.files);
+    event.target.value = "";
+  } else openDocument(event.target.files[0]);
+});
+if (hosted) {
+  $("file").multiple = true;
+  $("proposal-heading").textContent = "Drop your proposals here";
+  $("new-file").textContent = "Start another batch";
+  $("choose-estimate").addEventListener("click", () => $("estimate-file").click());
+  $("estimate-file").addEventListener("change", (event) => {
+    openEstimate(event.target.files[0]);
+    event.target.value = "";
+  });
+  $("continue-upload").addEventListener("click", continueUpload);
+  renderUploads();
+}
 const dropZone = $("dropzone");
 for (const eventName of ["dragenter", "dragover"]) dropZone.addEventListener(eventName, (event) => {
   event.preventDefault();
@@ -447,7 +671,10 @@ for (const eventName of ["dragleave", "drop"]) dropZone.addEventListener(eventNa
   event.preventDefault();
   dropZone.classList.remove("dragging");
 });
-dropZone.addEventListener("drop", (event) => openDocument(event.dataTransfer.files[0]));
+dropZone.addEventListener("drop", (event) => {
+  if (hosted) addProposals(event.dataTransfer.files);
+  else openDocument(event.dataTransfer.files[0]);
+});
 $("clear-notice").addEventListener("click", () => notice(""));
 $("account-toggle").addEventListener("click", () => setMenu($("accounts").hidden));
 document.addEventListener("click", (event) => {
@@ -507,7 +734,10 @@ $("new-file").addEventListener("click", async () => {
   try {
     await api("reset");
     source = null;
+    estimate = null;
+    proposalFiles = [];
     rows = [];
+    rowViews = [];
     selectedPages.clear();
     $("page-image").removeAttribute("src");
     $("thumb-grid").replaceChildren();

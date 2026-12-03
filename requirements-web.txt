@@ -1,2 +1,3 @@
 -r requirements.txt
 gunicorn>=23,<27
+xlrd==2.0.2

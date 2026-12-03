@@ -8,6 +8,8 @@ import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from email import policy
+from email.parser import BytesParser
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -16,6 +18,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from app import ROOT, STATIC, Workspace
 from documents import Document, workbook_bytes
+from estimates import Estimate, estimate_workbook_bytes, match_estimate, read_estimate
 from gemini import DEFAULT_MODEL, read_page
 from net import AppError
 
@@ -23,6 +26,7 @@ COOKIE = "contract_session"
 SESSION_TTL = 30 * 60
 UPLOAD_LIMIT_MB = 15
 UPLOAD_LIMIT = UPLOAD_LIMIT_MB * 1024 * 1024
+MAX_PROPOSALS = 12
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SECURITY_HEADERS = [
     ("Cache-Control", "no-store"),
@@ -39,6 +43,64 @@ class Visitor:
     csrf: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     work: Workspace = field(default_factory=Workspace)
     touched: float = field(default_factory=time.monotonic)
+    estimate: Estimate | None = None
+    estimate_id: str = ""
+
+    def get_estimate(self, identifier):
+        if self.estimate is None or identifier != self.estimate_id:
+            raise AppError("The estimate changed or is no longer open. Select it again.", 409)
+        return self.estimate
+
+
+class ProposalBatch:
+    def __init__(self, documents):
+        self.name = documents[0].name
+        self.pdf = len(documents) > 1 or documents[0].pdf
+        self.sources = []
+        self.page_refs = []
+        for document in documents:
+            self.sources.append({"name": document.name, "start": len(self.page_refs) + 1,
+                                 "pages": document.pages, "pdf": document.pdf})
+            self.page_refs.extend((document, number) for number in range(1, document.pages + 1))
+        self.pages = len(self.page_refs)
+
+    def image(self, number, size):
+        if not 1 <= number <= self.pages:
+            raise AppError("That source page is unavailable.", 404)
+        document, original_page = self.page_refs[number - 1]
+        return document.image(original_page, size)
+
+
+def proposal_document(name, data):
+    if not re.search(r"\.(pdf|png|jpe?g)$", name, re.I):
+        raise AppError("Choose a PDF, PNG or JPG proposal.")
+    return Document(name, data)
+
+
+def proposal_batch(environ, page_limit):
+    content_type = environ.get("CONTENT_TYPE", "")
+    if not content_type.lower().startswith("multipart/form-data;") or not content_type.isascii() or "\r" in content_type or "\n" in content_type:
+        raise AppError("Choose one or more proposal files.")
+    body = read_body(environ, UPLOAD_LIMIT + 65536)
+    envelope = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    parts = list(envelope.iter_parts())
+    if envelope.defects or not 1 <= len(parts) <= MAX_PROPOSALS:
+        raise AppError(f"Choose between 1 and {MAX_PROPOSALS} proposal files.")
+    documents, total_bytes, total_pages = [], 0, 0
+    for part in parts:
+        name, data = part.get_filename(), part.get_payload(decode=True)
+        if not name or not data or part.get_param("name", header="content-disposition") != "file":
+            raise AppError("One of the proposal files couldn't be read.")
+        total_bytes += len(data)
+        if total_bytes > UPLOAD_LIMIT:
+            raise AppError("The combined proposal files must be 15 MB or smaller.", 413)
+        document = proposal_document(name, data)
+        total_pages += document.pages
+        if total_pages > page_limit:
+            raise AppError(f"Choose proposals with at most {page_limit} pages combined.")
+        documents.append(document)
+    return ProposalBatch(documents)
 
 
 def json_result(payload, status=200):
@@ -122,13 +184,15 @@ class HostedSite:
     def open_reader(self):
         return lambda image, number: read_page(image, number, self.model, self.api_key)
 
-    def start(self, visitor, identifier):
+    def start(self, visitor, identifier, estimate_id=None):
         if not self.api_key:
             raise AppError("The site owner needs to configure extraction before it can run.", 503)
         work = visitor.work
         with self.lock, work.lock:
             self.require_idle(work)
             document = work.get_document(identifier)
+            if estimate_id is not None:
+                visitor.get_estimate(estimate_id)
             if sum(user.work.get_job()["status"] == "running" for user in self.visitors.values()) >= 3:
                 raise AppError("Extraction is busy. Try again in a moment.", 429)
             now = time.monotonic()
@@ -137,6 +201,8 @@ class HostedSite:
             if sum(count for _, count in self.reservations) + document.pages > self.pages_per_hour:
                 raise AppError("This site reached its hourly extraction limit. Try again later.", 429)
             job = work.start(identifier, list(range(1, document.pages + 1)), self.open_reader)
+            if estimate_id is not None:
+                work.job["estimate_id"] = estimate_id
             self.reservations.append((now, document.pages))
             return job
 
@@ -184,33 +250,57 @@ class HostedSite:
         work = visitor.work
         if path == "/api/document":
             name = unquote(environ.get("HTTP_X_FILENAME", ""))
-            if not re.search(r"\.(pdf|png|jpe?g)$", name, re.I):
-                raise AppError("Choose a PDF, PNG or JPG file.")
-            document = Document(name, read_body(environ, UPLOAD_LIMIT))
+            document = proposal_document(name, read_body(environ, UPLOAD_LIMIT))
             if document.pages > self.max_pages:
                 raise AppError(f"Choose a PDF with at most {self.max_pages} pages.")
             with work.lock:
                 self.require_idle(work)
                 return json_result(work.set_document(document))
+        if path == "/api/proposals":
+            document = proposal_batch(environ, self.max_pages)
+            with work.lock:
+                self.require_idle(work)
+                result = work.set_document(document)
+                return json_result(dict(result, files=document.sources))
+        if path == "/api/estimate":
+            name = unquote(environ.get("HTTP_X_FILENAME", ""))
+            estimate = read_estimate(name, read_body(environ, UPLOAD_LIMIT))
+            with work.lock:
+                self.require_idle(work)
+                visitor.estimate, visitor.estimate_id = estimate, secrets.token_urlsafe(24)
+                work.job = None
+                return json_result({"id": visitor.estimate_id, "name": estimate.name, "items": estimate.items()})
         payload = read_json(environ)
         if path == "/api/status":
-            return json_result({"enabled": bool(self.api_key), "max_pages": self.max_pages, "max_upload_mb": UPLOAD_LIMIT_MB})
+            return json_result({"enabled": bool(self.api_key), "max_pages": self.max_pages,
+                                "max_upload_mb": UPLOAD_LIMIT_MB, "max_proposals": MAX_PROPOSALS})
         if path == "/api/extract":
-            return json_result(self.start(visitor, payload.get("id")))
+            return json_result(self.start(visitor, payload.get("id"), payload.get("estimate_id")))
         if path == "/api/progress":
             with work.lock:
                 work.get_document(payload.get("id"))
-                return json_result(work.get_job())
+                job = work.get_job()
+                if job["status"] == "done" and job.get("estimate_id"):
+                    estimate = visitor.get_estimate(job["estimate_id"])
+                else:
+                    return json_result(job)
+            return json_result(dict(job, rows=match_estimate(job["rows"], estimate)))
         if path == "/api/export":
             with work.lock:
                 document = work.get_document(payload.get("id"))
-            filename = Path(document.name).stem + " - Actual Quantities.xlsx"
-            output = workbook_bytes(payload.get("rows"))
+                estimate = visitor.get_estimate(payload["estimate_id"]) if "estimate_id" in payload else None
+            if estimate is not None:
+                output = estimate_workbook_bytes(estimate, payload.get("rows"), payload.get("measure"))
+                filename = f"{Path(estimate.name).stem} - Measure {payload['measure']}.xlsx"
+            else:
+                output = workbook_bytes(payload.get("rows"))
+                filename = Path(document.name).stem + " - Actual Quantities.xlsx"
             return 200, XLSX, output, [("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename, safe=""))]
         if path == "/api/reset":
             with work.lock:
                 self.require_idle(work)
                 work.reset()
+                visitor.estimate, visitor.estimate_id = None, ""
             return json_result({})
         raise AppError("This action isn't available.", 404)
 

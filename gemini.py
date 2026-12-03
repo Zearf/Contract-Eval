@@ -9,7 +9,7 @@ from urllib.request import Request, build_opener
 from documents import EXTRACTION_SCHEMA, INSTRUCTIONS, parse_rows
 from net import AppError, NoRedirect
 
-DEFAULT_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/"
 REFUSAL_REASONS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY",
                    "IMAGE_PROHIBITED_CONTENT", "MODEL_ARMOR"}

@@ -7,7 +7,7 @@ COPY requirements.txt requirements-web.txt ./
 RUN pip install --no-cache-dir -r requirements-web.txt \
     && useradd --no-create-home --uid 10001 appuser
 
-COPY app.py hosted.py gemini.py chatgpt.py documents.py net.py ./
+COPY app.py hosted.py gemini.py chatgpt.py documents.py estimates.py net.py ./
 COPY web ./web
 USER appuser
 EXPOSE 8000
